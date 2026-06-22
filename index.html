@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>エアホッケー</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none}
+body{background:#000;display:flex;justify-content:center;align-items:flex-start;min-height:100vh}
+#wrap{background:#000;display:flex;flex-direction:column;align-items:center;width:100%;max-width:680px;touch-action:none}
+canvas{display:block;touch-action:none}
+#hud{width:100%;display:flex;justify-content:space-between;align-items:center;padding:6px 16px;background:#000}
+.sc{font-size:32px;font-weight:700;letter-spacing:2px;font-family:monospace}
+.sc.p1{color:#00eeff;text-shadow:0 0 12px #00eeff}
+.sc.p2{color:#ff4060;text-shadow:0 0 12px #ff4060}
+#label{font-size:11px;color:#555;text-align:center;line-height:1.4}
+#overlay{display:flex;flex-direction:column;align-items:center;background:#000;width:100%;padding:24px 0;gap:14px}
+#overlay h2{color:#fff;font-size:18px;font-weight:600}
+.result{color:#fff;font-size:18px;font-weight:700;text-align:center}
+.btn{padding:10px 28px;font-size:15px;font-weight:600;color:#fff;border:none;border-radius:8px;cursor:pointer}
+.btn-blue{background:linear-gradient(135deg,#2563eb,#06b6d4)}
+.btn-red{background:linear-gradient(135deg,#7c3aed,#db2777)}
+.btnrow{display:flex;gap:12px;flex-wrap:wrap;justify-content:center}
+#canvaswrap{position:relative;width:100%}
+#msg{position:absolute;font-size:20px;font-weight:700;color:#fff;text-align:center;text-shadow:0 0 20px #fff;pointer-events:none;top:50%;left:50%;transform:translate(-50%,-50%);white-space:nowrap;display:none;z-index:5;background:rgba(0,0,0,0.55);padding:6px 14px;border-radius:8px}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="hud">
+    <div class="sc p2" id="s2">0</div>
+    <div id="label"><span id="hudlabel">-</span></div>
+    <div class="sc p1" id="s1">0</div>
+  </div>
+  <div id="canvaswrap">
+    <canvas id="c"></canvas>
+    <div id="msg"></div>
+  </div>
+  <div id="overlay">
+    <h2>エアホッケー</h2>
+    <p id="ovDesc" style="color:#888;font-size:12px">10点先取</p>
+    <div class="btnrow">
+      <button class="btn btn-blue" id="btnCPU">vs CPU</button>
+      <button class="btn btn-red" id="btnP2">2人対戦</button>
+    </div>
+  </div>
+</div>
+<script>
+const canvas=document.getElementById('c');
+const ctx=canvas.getContext('2d');
+const overlay=document.getElementById('overlay');
+const msgEl=document.getElementById('msg');
+const s1El=document.getElementById('s1');
+const s2El=document.getElementById('s2');
+const hudlabel=document.getElementById('hudlabel');
+const ovDesc=document.getElementById('ovDesc');
+const btnCPU=document.getElementById('btnCPU');
+const btnP2=document.getElementById('btnP2');
+const canvaswrap=document.getElementById('canvaswrap');
+const WIN=10;
+const ST={IDLE:0,SERVE:1,PLAY:2,GOAL:3,END:4};
+
+let W,H,PR,PADDLE_R,BALL_R,GOAL_W;
+let mode='cpu';
+let st=ST.IDLE;
+let serveDir=0;
+let score=[0,0];
+let particles=[];
+let shakeDur=0,shakeAmt=0;
+
+function resize(){
+  PR=window.devicePixelRatio||1;
+  W=Math.min(window.innerWidth,680);
+  H=Math.round(W*1.45);
+  canvas.style.width=W+'px';canvas.style.height=H+'px';
+  canvas.width=Math.round(W*PR);canvas.height=Math.round(H*PR);
+  ctx.scale(PR,PR);
+  canvaswrap.style.width=W+'px';canvaswrap.style.height=H+'px';
+  document.getElementById('wrap').style.width=W+'px';
+  PADDLE_R=Math.round(W*0.075);
+  BALL_R=Math.round(W*0.038);
+  GOAL_W=Math.round(W*0.36);
+}
+
+const AudioCtx=window.AudioContext||window.webkitAudioContext;
+let audioCtx=null;
+function initAudio(){if(!audioCtx){try{audioCtx=new AudioCtx();}catch(e){}}}
+function beep(f,type,dur,vol,delay){
+  if(!audioCtx)return;
+  try{
+    const o=audioCtx.createOscillator(),g=audioCtx.createGain();
+    o.connect(g);g.connect(audioCtx.destination);
+    o.type=type;o.frequency.value=f;
+    const t=audioCtx.currentTime+(delay||0);
+    g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(0.001,t+dur);
+    o.start(t);o.stop(t+dur);
+  }catch(e){}
+}
+function sndHit(){initAudio();beep(280,'square',0.08,0.2);beep(560,'sine',0.05,0.1);}
+function sndWall(){initAudio();beep(180,'sawtooth',0.08,0.15);}
+function sndGoal(){initAudio();[523,659,784,1047].forEach((f,i)=>beep(f,'sine',0.25,0.35,i*0.07));}
+
+const p1={x:0,y:0,vx:0,vy:0,color:'#00eeff'};
+const p2={x:0,y:0,vx:0,vy:0,color:'#ff4060'};
+const ball={x:0,y:0,vx:0,vy:0,trail:[]};
+let touch1={x:0,y:0};
+let touch2={x:0,y:0};
+
+function resetPaddles(){
+  p1.x=W/2;p1.y=H*0.82;p1.vx=0;p1.vy=0;
+  p2.x=W/2;p2.y=H*0.18;p2.vx=0;p2.vy=0;
+  touch1.x=p1.x;touch1.y=p1.y;
+  touch2.x=p2.x;touch2.y=p2.y;
+}
+function clamp(v,lo,hi){return v<lo?lo:v>hi?hi:v;}
+
+function handleTouches(e){
+  const rect=canvas.getBoundingClientRect();
+  const sx=W/rect.width,sy=H/rect.height;
+  for(let i=0;i<e.changedTouches.length;i++){
+    const t=e.changedTouches[i];
+    const tx=(t.clientX-rect.left)*sx;
+    const ty=(t.clientY-rect.top)*sy;
+    if(mode==='cpu'){touch1.x=tx;touch1.y=ty;}
+    else{
+      if(ty>=H/2){touch1.x=tx;touch1.y=ty;}
+      else{touch2.x=tx;touch2.y=ty;}
+    }
+  }
+}
+canvas.addEventListener('touchstart',e=>{e.preventDefault();initAudio();handleTouches(e);if(st===ST.SERVE)launch();},{passive:false});
+canvas.addEventListener('touchmove',e=>{e.preventDefault();handleTouches(e);},{passive:false});
+canvas.addEventListener('mousemove',e=>{
+  if(st===ST.IDLE||st===ST.END)return;
+  const rect=canvas.getBoundingClientRect();
+  touch1.x=(e.clientX-rect.left)*(W/rect.width);
+  touch1.y=(e.clientY-rect.top)*(H/rect.height);
+});
+canvas.addEventListener('click',()=>{if(st===ST.SERVE)launch();});
+
+function launch(){
+  if(st!==ST.SERVE)return;
+  const spd=W*0.011;
+  const ang=(Math.random()-0.5)*0.55;
+  ball.vx=Math.sin(ang)*spd*(Math.random()>0.5?1:-1);
+  ball.vy=Math.cos(ang)*spd*serveDir;
+  ball.trail=[];
+  st=ST.PLAY;
+  msgEl.style.display='none';
+}
+
+function setServe(dir){
+  serveDir=dir;
+  ball.x=W/2;
+  ball.y=dir===1?H*0.68:H*0.32;
+  ball.vx=0;ball.vy=0;ball.trail=[];
+  st=ST.SERVE;
+  showMsg('タップしてサーブ');
+}
+
+function spawnParts(x,y,col,n){
+  for(let i=0;i<n;i++){
+    const a=Math.random()*Math.PI*2,s=W*0.005+Math.random()*W*0.013;
+    particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:1,color:col,size:W*0.009+Math.random()*W*0.012});
+  }
+}
+function showMsg(t){msgEl.textContent=t;msgEl.style.display='block';}
+function hideMsg(){msgEl.style.display='none';}
+
+function onGoal(scorer){
+  if(st!==ST.PLAY)return;
+  st=ST.GOAL;
+  score[scorer]++;
+  if(scorer===0){
+    s1El.textContent=score[0];
+    spawnParts(ball.x,ball.y,'#00eeff',35);
+    showMsg('🎉 得点！');
+  }else{
+    s2El.textContent=score[1];
+    spawnParts(ball.x,ball.y,'#ff4060',35);
+    showMsg(mode==='cpu'?'😤 やられた！':'🔴 得点！');
+  }
+  shakeDur=18;shakeAmt=7;sndGoal();
+  setTimeout(()=>{
+    if(score[scorer]>=WIN){endGame(scorer);return;}
+    resetPaddles();
+    setServe(scorer===0?1:-1);
+  },1400);
+}
+
+function endGame(winner){
+  st=ST.END;
+  hideMsg();
+  overlay.style.display='flex';
+  overlay.querySelector('h2').textContent='ゲーム終了';
+  ovDesc.className='result';
+  ovDesc.textContent=
+    mode==='cpu'?(winner===0?'あなたの勝ち！🏆':'CPUの勝ち…💀'):
+    (winner===0?'青(1P)の勝ち！🏆':'赤(2P)の勝ち！🏆');
+}
+
+function startGame(m){
+  initAudio();
+  mode=m;
+  score=[0,0];s1El.textContent='0';s2El.textContent='0';
+  particles=[];
+  hudlabel.textContent=m==='cpu'?'vs CPU':'2P対戦';
+  overlay.querySelector('h2').textContent='エアホッケー';
+  ovDesc.className='';ovDesc.textContent='10点先取';
+  overlay.style.display='none';
+  resetPaddles();
+  setServe(-1);
+}
+
+btnCPU.addEventListener('click',()=>startGame('cpu'));
+btnP2.addEventListener('click',()=>startGame('2p'));
+
+function updateAI(dt){
+  const spd=W*0.009*dt;
+  let tx=W/2;
+  if(ball.vy<0){
+    const frames=Math.abs((p2.y-ball.y)/(ball.vy||0.001));
+    tx=ball.x+ball.vx*frames*0.45;
+  }
+  const dx=clamp(tx,PADDLE_R,W-PADDLE_R)-p2.x;
+  p2.vx=Math.sign(dx)*Math.min(Math.abs(dx),spd);p2.vy=0;
+  p2.x+=p2.vx;
+  p2.y=clamp(p2.y,PADDLE_R,H*0.42-PADDLE_R);
+}
+
+function movePaddles(dt){
+  const tx1=clamp(touch1.x,PADDLE_R,W-PADDLE_R);
+  const ty1=clamp(touch1.y,H/2+PADDLE_R,H-PADDLE_R);
+  p1.vx=(tx1-p1.x)*0.32;p1.vy=(ty1-p1.y)*0.32;
+  p1.x+=p1.vx*dt;p1.y+=p1.vy*dt;
+  if(mode==='cpu'){updateAI(dt);}
+  else{
+    const tx2=clamp(touch2.x,PADDLE_R,W-PADDLE_R);
+    const ty2=clamp(touch2.y,PADDLE_R,H/2-PADDLE_R);
+    p2.vx=(tx2-p2.x)*0.32;p2.vy=(ty2-p2.y)*0.32;
+    p2.x+=p2.vx*dt;p2.y+=p2.vy*dt;
+  }
+}
+
+function update(dt){
+  movePaddles(dt);
+  particles=particles.filter(p=>{
+    p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=0.18*dt;p.vx*=Math.pow(0.96,dt);p.life-=0.028*dt;return p.life>0;
+  });
+  if(shakeDur>0)shakeDur-=dt;
+  if(st!==ST.PLAY)return;
+
+  ball.trail.push({x:ball.x,y:ball.y});
+  if(ball.trail.length>14)ball.trail.shift();
+
+  const spd=Math.sqrt(ball.vx*ball.vx+ball.vy*ball.vy);
+  const steps=Math.max(1,Math.ceil(spd*dt/BALL_R));
+  const sdx=ball.vx*dt/steps,sdy=ball.vy*dt/steps;
+  const gL=(W-GOAL_W)/2,gR=gL+GOAL_W;
+
+  outer:for(let s=0;s<steps;s++){
+    ball.x+=sdx;ball.y+=sdy;
+
+    if(ball.x-BALL_R<0){ball.x=BALL_R;ball.vx=Math.abs(ball.vx);spawnParts(BALL_R,ball.y,'#aaa',4);sndWall();}
+    else if(ball.x+BALL_R>W){ball.x=W-BALL_R;ball.vx=-Math.abs(ball.vx);spawnParts(W-BALL_R,ball.y,'#aaa',4);sndWall();}
+
+    if(ball.y-BALL_R<0){
+      if(ball.x>gL&&ball.x<gR){onGoal(0);break outer;}
+      else{ball.y=BALL_R;ball.vy=Math.abs(ball.vy);sndWall();}
+    }
+    else if(ball.y+BALL_R>H){
+      if(ball.x>gL&&ball.x<gR){onGoal(1);break outer;}
+      else{ball.y=H-BALL_R;ball.vy=-Math.abs(ball.vy);sndWall();}
+    }
+
+    for(const p of[p1,p2]){
+      const dx=ball.x-p.x,dy=ball.y-p.y;
+      const d=Math.sqrt(dx*dx+dy*dy);
+      const minD=BALL_R+PADDLE_R;
+      if(d<minD&&d>0.5){
+        const nx=dx/d,ny=dy/d;
+        ball.x=p.x+nx*(minD+0.5);ball.y=p.y+ny*(minD+0.5);
+        const rel=ball.vx*nx+ball.vy*ny;
+        if(rel<0){
+          ball.vx-=2*rel*nx;ball.vy-=2*rel*ny;
+          ball.vx+=p.vx*0.45;ball.vy+=p.vy*0.45;
+          const ns=Math.sqrt(ball.vx*ball.vx+ball.vy*ball.vy);
+          const ts=clamp(ns*1.04,W*0.008,W*0.026);
+          if(ns>0){ball.vx=ball.vx/ns*ts;ball.vy=ball.vy/ns*ts;}
+          spawnParts(ball.x,ball.y,p.color,7);sndHit();
+        }
+        break;
+      }
+    }
+  }
+}
+
+function drawField(){
+  ctx.fillStyle='#080818';ctx.fillRect(0,0,W,H);
+  ctx.strokeStyle='rgba(80,120,255,0.06)';ctx.lineWidth=1;
+  const gs=Math.round(W/10);
+  for(let x=0;x<=W;x+=gs){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke();}
+  for(let y=0;y<=H;y+=gs){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke();}
+  ctx.strokeStyle='rgba(120,160,255,0.28)';ctx.lineWidth=1.5;
+  ctx.beginPath();ctx.moveTo(0,H/2);ctx.lineTo(W,H/2);ctx.stroke();
+  ctx.strokeStyle='rgba(120,160,255,0.13)';ctx.lineWidth=1;
+  ctx.beginPath();ctx.arc(W/2,H/2,W*0.14,0,Math.PI*2);ctx.stroke();
+  const gL=(W-GOAL_W)/2,gR=gL+GOAL_W;
+  ctx.shadowColor='#ff4060';ctx.shadowBlur=14;ctx.strokeStyle='#ff4060';ctx.lineWidth=3;
+  ctx.beginPath();ctx.moveTo(gL,1.5);ctx.lineTo(gL,16);ctx.lineTo(gR,16);ctx.lineTo(gR,1.5);ctx.stroke();
+  ctx.shadowColor='#00eeff';ctx.shadowBlur=14;ctx.strokeStyle='#00eeff';ctx.lineWidth=3;
+  ctx.beginPath();ctx.moveTo(gL,H-1.5);ctx.lineTo(gL,H-16);ctx.lineTo(gR,H-16);ctx.lineTo(gR,H-1.5);ctx.stroke();
+  ctx.shadowBlur=0;
+}
+
+function drawServeHint(){
+  if(st!==ST.SERVE)return;
+  const pulse=0.4+Math.sin(Date.now()/300)*0.25;
+  ctx.save();ctx.globalAlpha=pulse;
+  ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.setLineDash([5,5]);
+  ctx.beginPath();ctx.arc(ball.x,ball.y,BALL_R+12,0,Math.PI*2);ctx.stroke();
+  ctx.setLineDash([]);ctx.restore();
+}
+
+function drawPaddle(p,label){
+  ctx.save();
+  ctx.shadowColor=p.color;ctx.shadowBlur=18;
+  ctx.strokeStyle=p.color;ctx.lineWidth=2.5;
+  ctx.beginPath();ctx.arc(p.x,p.y,PADDLE_R,0,Math.PI*2);ctx.stroke();
+  ctx.fillStyle=p.color+'2a';ctx.beginPath();ctx.arc(p.x,p.y,PADDLE_R,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle=p.color;ctx.beginPath();ctx.arc(p.x,p.y,PADDLE_R*0.22,0,Math.PI*2);ctx.fill();
+  if(label){
+    ctx.shadowBlur=0;ctx.fillStyle=p.color;
+    ctx.font=`${Math.round(PADDLE_R*0.42)}px monospace`;
+    ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(label,p.x,p.y);
+  }
+  ctx.shadowBlur=0;ctx.restore();
+}
+
+function drawBall(){
+  ball.trail.forEach((t,i)=>{
+    const r=i/ball.trail.length;
+    ctx.globalAlpha=r*0.28;ctx.fillStyle='#88ccff';
+    ctx.beginPath();ctx.arc(t.x,t.y,BALL_R*r*0.9,0,Math.PI*2);ctx.fill();
+  });
+  ctx.globalAlpha=1;
+  ctx.save();ctx.shadowColor='#fff';ctx.shadowBlur=22;
+  ctx.fillStyle='#ddeeff';ctx.beginPath();ctx.arc(ball.x,ball.y,BALL_R,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(ball.x-BALL_R*0.27,ball.y-BALL_R*0.27,BALL_R*0.28,0,Math.PI*2);ctx.fill();
+  ctx.shadowBlur=0;ctx.restore();
+}
+
+function drawParticles(){
+  particles.forEach(p=>{
+    ctx.save();ctx.globalAlpha=p.life;ctx.shadowColor=p.color;ctx.shadowBlur=7;
+    ctx.fillStyle=p.color;ctx.beginPath();ctx.arc(p.x,p.y,p.size*p.life,0,Math.PI*2);ctx.fill();
+    ctx.restore();
+  });
+  ctx.globalAlpha=1;
+}
+
+function draw(){
+  ctx.save();
+  if(shakeDur>0){const s=(shakeDur/18)*shakeAmt;ctx.translate((Math.random()-.5)*s,(Math.random()-.5)*s);}
+  drawField();drawParticles();drawServeHint();
+  drawPaddle(p2,mode==='2p'?'2P':null);
+  drawPaddle(p1,mode==='2p'?'1P':null);
+  drawBall();
+  ctx.restore();
+}
+
+let lastTime=0;
+function loop(now){
+  const dt=Math.min((now-lastTime)/16.67,3);
+  lastTime=now;
+  update(dt);draw();requestAnimationFrame(loop);
+}
+resize();
+window.addEventListener('resize',resize);
+requestAnimationFrame(t=>{lastTime=t;loop(t);});
+</script>
+</body>
+</html>
