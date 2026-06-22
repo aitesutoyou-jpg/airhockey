@@ -14,7 +14,7 @@ canvas{display:block;touch-action:none}
 .sc.p1{color:#00eeff;text-shadow:0 0 12px #00eeff}
 .sc.p2{color:#ff4060;text-shadow:0 0 12px #ff4060}
 #label{font-size:11px;color:#555;text-align:center;line-height:1.4}
-#overlay{display:flex;flex-direction:column;align-items:center;background:#000;width:100%;padding:24px 0;gap:14px}
+#overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(0,0,0,0.88);gap:14px;padding:24px;text-align:center;z-index:10}
 #overlay h2{color:#fff;font-size:18px;font-weight:600}
 .result{color:#fff;font-size:18px;font-weight:700;text-align:center}
 .btn{padding:10px 28px;font-size:15px;font-weight:600;color:#fff;border:none;border-radius:8px;cursor:pointer}
@@ -35,13 +35,13 @@ canvas{display:block;touch-action:none}
   <div id="canvaswrap">
     <canvas id="c"></canvas>
     <div id="msg"></div>
-  </div>
-  <div id="overlay">
-    <h2>エアホッケー</h2>
-    <p id="ovDesc" style="color:#888;font-size:12px">10点先取</p>
-    <div class="btnrow">
-      <button class="btn btn-blue" id="btnCPU">vs CPU</button>
-      <button class="btn btn-red" id="btnP2">2人対戦</button>
+    <div id="overlay">
+      <h2>エアホッケー</h2>
+      <p id="ovDesc" style="color:#888;font-size:12px">10点先取</p>
+      <div class="btnrow">
+        <button class="btn btn-blue" id="btnCPU">vs CPU</button>
+        <button class="btn btn-red" id="btnP2">2人対戦</button>
+      </div>
     </div>
   </div>
 </div>
@@ -57,6 +57,8 @@ const ovDesc=document.getElementById('ovDesc');
 const btnCPU=document.getElementById('btnCPU');
 const btnP2=document.getElementById('btnP2');
 const canvaswrap=document.getElementById('canvaswrap');
+const hudEl=document.getElementById('hud');
+const wrapEl=document.getElementById('wrap');
 const WIN=10;
 const ST={IDLE:0,SERVE:1,PLAY:2,GOAL:3,END:4};
 
@@ -70,13 +72,20 @@ let shakeDur=0,shakeAmt=0;
 
 function resize(){
   PR=window.devicePixelRatio||1;
-  W=Math.min(window.innerWidth,680);
+  const hudH=hudEl.offsetHeight||50;
+  const availH=Math.max(280,window.innerHeight-hudH-4);
+  const availW=Math.min(window.innerWidth,680);
+  W=availW;
   H=Math.round(W*1.45);
+  if(H>availH){
+    H=Math.round(availH);
+    W=Math.round(H/1.45);
+  }
   canvas.style.width=W+'px';canvas.style.height=H+'px';
   canvas.width=Math.round(W*PR);canvas.height=Math.round(H*PR);
   ctx.scale(PR,PR);
   canvaswrap.style.width=W+'px';canvaswrap.style.height=H+'px';
-  document.getElementById('wrap').style.width=W+'px';
+  wrapEl.style.width=W+'px';
   PADDLE_R=Math.round(W*0.075);
   BALL_R=Math.round(W*0.038);
   GOAL_W=Math.round(W*0.36);
