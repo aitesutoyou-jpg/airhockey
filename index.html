@@ -193,7 +193,7 @@ function onGoal(scorer){
   setTimeout(()=>{
     if(score[scorer]>=WIN){endGame(scorer);return;}
     resetPaddles();
-    setServe(scorer===0?1:-1);
+    setServe(scorer===0?-1:1);
   },1400);
 }
 
